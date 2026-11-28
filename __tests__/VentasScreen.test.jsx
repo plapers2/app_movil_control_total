@@ -844,15 +844,15 @@ describe('VentasScreen: creación de ventas', () => {
       throw new Error('No se encontró la tarjeta de la venta.');
     }
 
-    const boton = tarjeta
+    const acciones = tarjeta
       .findAllByType(TouchableOpacity)
-      .filter(candidato => candidato !== tarjeta)
-      .find(candidato =>
-        candidato.findAllByType(Text).some(
-          texto => texto.props.children === emoji,
-        ),
+      .filter(candidato =>
+        candidato !== tarjeta &&
+        typeof candidato.props.onPress === 'function',
       );
 
+    const esAnulacion = emoji.codePointAt(0) === 0x1F5D1;
+    const boton = esAnulacion ? acciones[1] : acciones[0];
     if (!boton || typeof boton.props.onPress !== 'function') {
       throw new Error(`No se encontró la acción ${emoji} de la venta.`);
     }
@@ -1056,6 +1056,399 @@ describe('VentasScreen: creación de ventas', () => {
     expect(
       screen.root.findByProps({ testID: 'mock-modal-anular' }),
     ).toBeDefined();
+  });
+  test('carga la segunda pagina del historial y agrega las ventas existentes', async () => {
+    const primera = crearVentaParaPrueba(90);
+    const segunda = crearVentaParaPrueba(91);
+
+    client.get.mockImplementation(async url => {
+      if (url.startsWith('/ventas?')) {
+        if (url.includes('page=2')) {
+          return {
+            data: { data: [segunda], meta: { pages: 2 } },
+          };
+        }
+        return {
+          data: { data: [primera], meta: { pages: 2 } },
+        };
+      }
+      if (url === '/productos') {
+        return { data: { data: PRODUCTOS } };
+      }
+      if (url === '/clientes') {
+        return { data: { data: [CLIENTE] } };
+      }
+      throw new Error(`GET no esperado: ${url}`);
+    });
+
+    await renderScreen();
+
+    const boton = screen.root.findByProps({
+      testID: 'boton-ver-mas',
+    });
+
+    await ReactTestRenderer.act(async () => {
+      await boton.props.onPress();
+      await flushPromises();
+    });
+
+    expect(client.get).toHaveBeenCalledWith(
+      expect.stringContaining('page=2&limit=10'),
+    );
+
+    const lista = screen.root.findByType(FlatList);
+
+    expect(lista.props.data.map(item => item.id)).toEqual([90, 91]);
+  });
+
+  test('notifica el error cuando falla la carga de otra pagina del historial', async () => {
+    const venta = crearVentaParaPrueba(92);
+
+    client.get.mockImplementation(async url => {
+      if (url.startsWith('/ventas?')) {
+        if (url.includes('page=2')) {
+          throw new Error('Error al cargar la siguiente pagina');
+        }
+        return {
+          data: { data: [venta], meta: { pages: 2 } },
+        };
+      }
+      if (url === '/productos') {
+        return { data: { data: PRODUCTOS } };
+      }
+      if (url === '/clientes') {
+        return { data: { data: [CLIENTE] } };
+      }
+      throw new Error(`GET no esperado: ${url}`);
+    });
+
+    await renderScreen();
+
+    const boton = screen.root.findByProps({
+      testID: 'boton-ver-mas',
+    });
+
+    await ReactTestRenderer.act(async () => {
+      await boton.props.onPress();
+      await flushPromises();
+    });
+
+    const { avisarError } = require('../src/utils/errores');
+
+    expect(avisarError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'No se pudieron cargar m\u00e1s movimientos.',
+    );
+
+    expect(screen.root.findByType(FlatList).props.data).toEqual([venta]);
+  });
+
+  test('busca ventas despues de esperar el debounce y envia el texto al servidor', async () => {
+    jest.useFakeTimers();
+
+    await renderScreen();
+
+    const input = buscarInput(campo =>
+      campo.props.placeholder?.startsWith('Buscar por # venta'),
+    );
+
+    expect(input).toBeDefined();
+
+    await ReactTestRenderer.act(async () => {
+      input.props.onChangeText('arepa');
+      await flushPromises();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      jest.advanceTimersByTime(400);
+      await flushPromises();
+    });
+
+    expect(client.get).toHaveBeenCalledWith(
+      expect.stringContaining('q=arepa'),
+    );
+  });
+
+  test('filtra clientes por telefono y muestra el estado sin resultados', async () => {
+    await renderScreen();
+    await abrirNuevaVenta();
+
+    await pulsarBoton(texto => texto.includes('Sin cliente'));
+
+    const input = buscarInput(campo =>
+      campo.props.placeholder?.includes('Buscar cliente por nombre'),
+    );
+
+    expect(input).toBeDefined();
+
+    await ReactTestRenderer.act(async () => {
+      input.props.onChangeText('300123');
+      await flushPromises();
+    });
+
+    let listaClientes = screen.root
+      .findAllByType(FlatList)
+      .find(lista => lista.props.data?.some(item => item.id === CLIENTE.id));
+
+    expect(listaClientes).toBeDefined();
+    expect(listaClientes.props.data).toEqual([CLIENTE]);
+
+    await ReactTestRenderer.act(async () => {
+      input.props.onChangeText('999999');
+      await flushPromises();
+    });
+
+    listaClientes = screen.root
+      .findAllByType(FlatList)
+      .find(lista =>
+        lista.props.ListEmptyComponent?.props?.children === 'Sin resultados',
+      );
+
+    expect(listaClientes).toBeDefined();
+    expect(listaClientes.props.data).toEqual([]);
+  });
+
+  test('agrega otro producto y permite quitar un producto de una venta en edicion', async () => {
+    const venta = crearVentaParaPrueba(93);
+    configurarVenta(venta);
+
+    await renderScreen();
+    await pulsarAccionVenta('âœï¸');
+
+    await pulsarBoton(texto =>
+      texto.includes('buscar y agregar productos'),
+    );
+
+    const nuevoProducto = screen.root.findByProps({
+      testID: 'selector-producto-2',
+    });
+
+    await ReactTestRenderer.act(async () => {
+      nuevoProducto.props.onPress();
+      await flushPromises();
+    });
+
+    await ReactTestRenderer.act(async () => {
+      screen.root.findByProps({
+        testID: 'cerrar-selector-productos',
+      }).props.onPress();
+      await flushPromises();
+    });
+
+    expect(
+      screen.root.findAllByType(Text).some(
+        texto => texto.props.children === 'Arepa de choclo',
+      ),
+    ).toBe(true);
+
+    const nombreProductoOriginal = screen.root.findAllByType(Text).find(
+      texto => texto.props.children === 'Arepa de queso',
+    );
+
+    expect(nombreProductoOriginal).toBeDefined();
+
+    const filaOriginal = nombreProductoOriginal.parent;
+    const botonQuitar = filaOriginal.findByType(TouchableOpacity);
+
+    await ReactTestRenderer.act(async () => {
+      botonQuitar.props.onPress();
+      await flushPromises();
+    });
+
+    expect(
+      screen.root.findAllByType(Text).some(
+        texto => texto.props.children === 'Arepa de queso',
+      ),
+    ).toBe(false);
+
+    await pulsarBoton(texto => texto.includes('Guardar cambios'));
+
+    expect(client.put).toHaveBeenCalledWith('/ventas/93', {
+      canal: 'punto_venta',
+      valor_domicilio: 0,
+      notas: 'Nota de prueba',
+      items: [
+        {
+          productos_id: 2,
+          cantidad: 1,
+          precio_unitario: 7000,
+        },
+      ],
+    });
+  });
+
+  test('permite cambiar una venta editada a domicilio y actualizar su valor', async () => {
+    const venta = crearVentaParaPrueba(94);
+    configurarVenta(venta);
+
+    await renderScreen();
+    await pulsarAccionVenta('âœï¸');
+
+    await pulsarBoton(texto => texto === 'Domicilio');
+
+    const domicilio = buscarInput(
+      campo => campo.props.placeholder === '3000',
+    );
+
+    expect(domicilio).toBeDefined();
+    expect(domicilio.props.value).toBe('3000');
+
+    await ReactTestRenderer.act(async () => {
+      domicilio.props.onChangeText('4200');
+    });
+
+    await pulsarBoton(texto => texto.includes('Guardar cambios'));
+
+    expect(client.put).toHaveBeenCalledWith(
+      '/ventas/94',
+      expect.objectContaining({
+        canal: 'domicilio',
+        valor_domicilio: 4200,
+        items: [
+          {
+            productos_id: 1,
+            cantidad: 1,
+            precio_unitario: 5000,
+          },
+        ],
+      }),
+    );
+  });
+
+  test('muestra el error si el servidor rechaza guardar una edicion', async () => {
+    const venta = crearVentaParaPrueba(95);
+    configurarVenta(venta);
+
+    client.put.mockRejectedValue({
+      response: {
+        data: { message: 'No se pudo actualizar la venta.' },
+      },
+    });
+
+    await renderScreen();
+    await pulsarAccionVenta('âœï¸');
+
+    await pulsarBoton(texto => texto.includes('Guardar cambios'));
+
+    expect(client.put).toHaveBeenCalledWith(
+      '/ventas/95',
+      expect.any(Object),
+    );
+
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Error',
+      'No se pudo actualizar la venta.',
+    );
+  });
+
+  test('muestra el detalle de una venta parcial con cliente, domicilio y saldo a favor', async () => {
+    const venta = {
+      ...crearVentaParaPrueba(96),
+      canal: 'domicilio',
+      valor_domicilio: 2500,
+      estado_pago: 'parcial',
+      notas: 'Entrega en la oficina',
+      clientes: { nombre: 'Cliente del detalle' },
+      ventas_items: [
+        {
+          id: 1,
+          productos_id: 1,
+          cantidad: 1,
+          precio_unitario: 5000,
+          subtotal: 5000,
+          productos: {
+            nombre: 'Arepa de queso',
+            imagen_url: '/uploads/arepa.jpg',
+          },
+        },
+      ],
+      pagos_venta: [
+        { nota: 'Saldo a favor', monto: 1500 },
+        { nota: 'Efectivo', monto: 1000 },
+        { nota: 'Saldo a favor', monto: 500 },
+      ],
+    };
+
+    configurarVenta(venta);
+
+    await renderScreen();
+
+    const tarjeta = screen.root
+      .findAllByType(TouchableOpacity)
+      .find(boton =>
+        boton.findAllByType(Text).some(texto => {
+          const contenido = Array.isArray(texto.props.children)
+            ? texto.props.children.join('')
+            : texto.props.children;
+
+          return contenido === 'Venta #96';
+        }),
+      );
+
+    expect(tarjeta).toBeDefined();
+
+    await ReactTestRenderer.act(async () => {
+      await tarjeta.props.onPress();
+      await flushPromises();
+    });
+
+    const textos = screen.root.findAllByType(Text).map(texto => {
+      const contenido = texto.props.children;
+      return Array.isArray(contenido)
+        ? contenido.join('')
+        : String(contenido ?? '');
+    });
+
+    expect(textos).toContain('Estado de pago');
+    expect(textos).toContain('Parcial');
+    expect(textos).toContain('Cliente');
+    expect(textos).toContain('Cliente del detalle');
+    expect(textos).toContain('Domicilio');
+    expect(textos).toContain('Entrega en la oficina');
+    expect(textos).toContain('Pagado con saldo a favor');
+    expect(textos).toContain('$2.000');
+    expect(textos).toContain('Arepa de queso');
+
+    expect(
+      screen.root.findAllByType(require('react-native').Image),
+    ).toHaveLength(1);
+  });
+
+  test('no muestra el bloque de saldo a favor cuando no existen pagos con esa nota', async () => {
+    const venta = {
+      ...crearVentaParaPrueba(97),
+      pagos_venta: [
+        { nota: 'Efectivo', monto: 2000 },
+        { nota: 'Transferencia', monto: 3000 },
+      ],
+    };
+
+    configurarVenta(venta);
+
+    await renderScreen();
+
+    const tarjeta = screen.root
+      .findAllByType(TouchableOpacity)
+      .find(boton =>
+        boton.findAllByType(Text).some(texto => {
+          const contenido = Array.isArray(texto.props.children)
+            ? texto.props.children.join('')
+            : texto.props.children;
+
+          return contenido === 'Venta #97';
+        }),
+      );
+
+    await ReactTestRenderer.act(async () => {
+      await tarjeta.props.onPress();
+      await flushPromises();
+    });
+
+    expect(
+      screen.root.findAllByType(Text).some(
+        texto => texto.props.children === 'Pagado con saldo a favor',
+      ),
+    ).toBe(false);
   });
 });
 
