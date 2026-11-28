@@ -996,4 +996,78 @@ describe('CajaScreen', () => {
       tarjeta.findAllByType(TouchableOpacity),
     ).toHaveLength(1);
   });
+
+  test('edita una compra de insumos y actualiza cantidades y costos', async () => {
+    const compra = {
+      ...MOVIMIENTOS[0],
+      categoria: 'insumo',
+      descripcion: 'Compra de harina',
+      compra_insumos: {
+        items: [
+          {
+            insumos_id: 11,
+            cantidad: 2,
+            costo_unitario: 3500,
+            insumos: {
+              nombre: 'Harina de maíz',
+              unidad_medida: 'kg',
+            },
+          },
+        ],
+      },
+    };
+
+    client.get.mockImplementation(async url => {
+      if (url.startsWith('/caja?')) {
+        return { data: { data: [compra], meta: { pages: 1 } } };
+      }
+      if (url.startsWith('/caja/resumen?')) {
+        return { data: { data: RESUMEN } };
+      }
+      if (url === '/caja/fondo-resumen') {
+        return { data: { data: FONDO } };
+      }
+      if (url === '/insumos') {
+        return { data: { data: INSUMOS } };
+      }
+      if (url === '/servicios-publicos') {
+        return { data: { data: SERVICIOS } };
+      }
+      throw new Error(`GET no esperado: ${url}`);
+    });
+
+    await renderScreen();
+    await pulsarAccionMovimiento('Compra de harina', 'editar');
+
+    const cantidad = buscarInput(
+      campo => campo.props.placeholder === 'Cantidad',
+    );
+    const costo = buscarInput(
+      campo => campo.props.placeholder === 'Costo unit.',
+    );
+
+    expect(cantidad.props.value).toBe('2');
+    expect(costo.props.value).toBe('3500');
+
+    await cambiarCampo(cantidad, '3');
+    await cambiarCampo(costo, '4000');
+
+    await pulsarBoton(texto => texto.includes('Guardar cambios'));
+
+    expect(client.put).toHaveBeenCalledWith(
+      '/caja/1',
+      expect.objectContaining({
+        categoria: 'insumo',
+        monto: 12000,
+        descripcion: 'Compra de harina',
+        insumos: [
+          {
+            insumos_id: 11,
+            cantidad: 3,
+            costo_unitario: 4000,
+          },
+        ],
+      }),
+    );
+  });
 });
