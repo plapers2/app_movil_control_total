@@ -713,4 +713,125 @@ describe('ProduccionScreen', () => {
       data: { motivo: 'Registro duplicado' },
     });
   });
+
+  test.each([
+    ['una cantidad negativa', '-0.1', 'Las cantidades de insumos deben ser cero o positivas y admitir máximo tres decimales.'],
+    ['más de tres decimales', '0.1234', 'Las cantidades de insumos deben ser cero o positivas y admitir máximo tres decimales.'],
+    ['todos los consumos en cero', '0', 'Debes registrar al menos un insumo con una cantidad mayor a cero.'],
+  ])('impide editar un lote con %s', async (_caso, cantidad, mensaje) => {
+    await renderScreen();
+    await pulsarAccionLote(1, 'editar');
+
+    const inputInsumo = buscarInput(input => input.props.value === '0.6');
+    expect(inputInsumo).toBeDefined();
+
+    await cambiarCampo(inputInsumo, cantidad);
+    await pulsarBoton(texto => texto.includes('Guardar cambios'));
+
+    expect(alertSpy).toHaveBeenCalledWith('Error', mensaje);
+    expect(client.put).not.toHaveBeenCalled();
+  });
+
+  test('valida y guarda la edicion de un lote sin receta con costo manual', async () => {
+    const loteSinReceta = {
+      ...DETALLE_LOTE,
+      costo_total: 0,
+      lotes_produccion_items: [
+        {
+          ...DETALLE_LOTE.lotes_produccion_items[0],
+          productos_id: 11,
+          cantidad: 4,
+          costo_unitario: 0,
+          productos: { id: 11, nombre: 'Producto empacado' },
+        },
+      ],
+      movimientos_insumos: [],
+    };
+
+    client.get.mockImplementation(url => {
+      if (url === '/produccion?periodo=dia&page=1&limit=10') {
+        return Promise.resolve({ data: { data: LOTES, meta: { totalPages: 1 } } });
+      }
+      if (url === '/productos') {
+        return Promise.resolve({ data: { data: PRODUCTOS } });
+      }
+      if (url === '/produccion/1') {
+        return Promise.resolve({ data: { data: loteSinReceta } });
+      }
+      return Promise.resolve({ data: { data: [] } });
+    });
+
+    await renderScreen();
+    await pulsarAccionLote(1, 'editar');
+
+    const costoInput = buscarInput(input => input.props.placeholder === 'Ej: 70000');
+    expect(costoInput).toBeDefined();
+
+    await pulsarBoton(texto => texto.includes('Guardar cambios'));
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Error',
+      'Ingresa cuánto pagaste en total por este lote.',
+    );
+    expect(client.put).not.toHaveBeenCalled();
+
+    await cambiarCampo(costoInput, '45000');
+    const notasInput = buscarInput(input => input.props.multiline === true);
+    await cambiarCampo(notasInput, 'Costo actualizado');
+
+    await pulsarBoton(texto => texto.includes('Guardar cambios'));
+
+    expect(client.put).toHaveBeenCalledWith('/produccion/1', {
+      notas: 'Costo actualizado',
+      items: [
+        {
+          productos_id: 11,
+          cantidad: 4,
+          costo_total: 45000,
+        },
+      ],
+    });
+  });
+
+  test('muestra el error del servidor cuando falla la edicion de un lote', async () => {
+    client.put.mockRejectedValue({
+      response: { data: { message: 'No se pudo actualizar el lote.' } },
+    });
+
+    await renderScreen();
+    await pulsarAccionLote(1, 'editar');
+    await pulsarBoton(texto => texto.includes('Guardar cambios'));
+
+    expect(client.put).toHaveBeenCalledWith('/produccion/1', expect.any(Object));
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Error',
+      'No se pudo actualizar el lote.',
+    );
+  });
+
+  test('muestra el error del servidor cuando falla la anulacion de un lote', async () => {
+    client.delete.mockRejectedValue({
+      response: { data: { message: 'No se pudo anular el lote.' } },
+    });
+
+    await renderScreen();
+    await pulsarAccionLote(1, 'anular');
+
+    const inputMotivo = screen.root.findAllByProps({ testID: 'motivo-anulacion' })[0];
+    const confirmar = screen.root.findAllByProps({ testID: 'confirmar-anulacion' })[0];
+
+    await cambiarCampo(inputMotivo, 'Registro duplicado');
+
+    await ReactTestRenderer.act(async () => {
+      await confirmar.props.onPress();
+      await flushPromises();
+    });
+
+    expect(client.delete).toHaveBeenCalledWith('/produccion/1', {
+      data: { motivo: 'Registro duplicado' },
+    });
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Error',
+      'No se pudo anular el lote.',
+    );
+  });
 });
